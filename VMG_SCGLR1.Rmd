@@ -83,7 +83,7 @@ test_all_present<-as.data.frame(colSums(meta_pres_abs_meno[105:162]))
 
 #build formula 
 ```{r}
-# get explanatory variable names from dataset
+# import selected explanatory variable names to be used in the model
 expl_meno<-read.csv("PATH/explanatory_meno_for_scglrc.csv")
 
 # get response variable names from dataset
