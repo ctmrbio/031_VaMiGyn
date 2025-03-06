@@ -1,0 +1,414 @@
+---
+title: "Pathway_presence_bacteria"
+format: html
+editor: visual
+editor_options: 
+  chunk_output_type: console
+---
+#install packages and load files
+```{r}
+library(tidyverse)
+#import the pathabundance output file from Humann3 including bacterial species
+VMG_pathab_bacteria_final<-read.csv2("240820_VMG_pathab_bacteria.csv")
+
+#import the metadata file
+META_ALL<-read.csv2("240308_META_ALL_SCGLR.csv", header=T,sep=";")%>%dplyr::select(-1)
+```
+
+#edit the pathways to match scglr pathway names
+```{r}
+#select one age group at the time
+Meno_women<-META_ALL%>%filter(Age_menopause%in%1)
+#edit the Pathway names 
+Pathab_meno<-VMG_pathab_bacteria_final%>%
+  dplyr::select(c(Pathway, Genus, Species, all_of(Meno_women$Flowcell_L1_bc)))%>%
+  rowwise() %>%
+  mutate(RowSum = sum(c_across(4:291)))%>%
+  filter(RowSum>0.0001)%>%
+  mutate(Pathway2 = str_replace_all(Pathway, "-", "."))%>%
+  mutate(Pathway2 = str_replace_all(Pathway2, ":", "."))%>%
+  mutate(Pathway2 = str_replace_all(Pathway2, " ", "_"))%>%
+  mutate(Pathway2 = str_replace_all(Pathway2, "&", "."))%>%
+  mutate(Pathway2 = str_replace_all(Pathway2, ";", "."))%>%
+  mutate(Pathway2 = str_replace_all(Pathway2, "\\(", "."))%>%
+  mutate(Pathway2 = str_replace_all(Pathway2, "\\)", "."))%>%
+  mutate(Pathway2 = str_replace_all(Pathway2, ",", "."))%>%
+  mutate(Pathway2 = str_replace_all(Pathway2, "'", "."))%>%
+  mutate(Pathway2 = paste0("p__",Pathway2))%>%
+  mutate(Species=case_when(Genus%in% "unclassified"~"unclassified", TRUE~as.character(Species)))
+# look at the pathways
+pathabmeno_view<-Pathab_meno%>%dplyr::select(c(Pathway, Pathway2, Genus, Species,RowSum ))
+#look at how many bacteria express each pathway
+unique_pathways<-as.data.frame(table(Pathab_meno$Pathway2))
+bacteria_meno<-as.data.frame(table(Pathab_meno$Species))
+
+# Convert to the desired format
+df_wide_meno <- Pathab_meno[,c("Pathway2", "Pathway", "Species")] %>%
+  mutate(presence = 1) %>%  
+  distinct(Pathway2, Pathway, Species, .keep_all = TRUE) %>% # Step 1: Create presence indicator
+  pivot_wider(names_from = Species,      # Step 2: Pivot species into columns
+              values_from = presence, 
+              values_fill = list(presence = 0))  # Step 3: Fill NA with 0
+
+```
+
+#1.Import the taxa results file with arrow lenghts, angles etc from SCGLR models
+```{r}
+# Get all sheet names
+sheet_names_taxa <- excel_sheets("PATH/240823_Taxa_scglr_Meno.xlsx")
+
+# Read all sheets into a list
+all_sheets_taxa <- lapply(sheet_names_taxa, function(x) read_excel("PATH/240823_Taxa_scglr_Meno.xlsx", sheet = x))
+
+# Optionally, assign names to the list
+names(all_sheets_taxa) <- sheet_names_taxa
+
+```
+#2.extract all info from the excel sheet into a df, filter on variables within the defined angles from the explanatory variable 
+```{r}
+  # Initialize an empty data frame to store the results
+result_df_taxa <- data.frame(id = character(), stringsAsFactors = FALSE)
+
+# Loop through each sheet in all_sheets
+for (i in 1:23) {
+  # Select the variable to be analyzed
+variable_taxa=sheet_names_taxa[i]
+  
+# Check if the sheet is empty or has no rows
+  if (nrow(all_sheets_taxa[[i]]) == 0) {
+    # Add an empty column for the current variable
+    result_df_taxa[[variable_taxa]] <- 0
+    next  # Skip to the next iteration of the loop
+  }
+
+  # Create a df with that variable's results
+  df_taxa<-all_sheets_taxa[[i]]%>%
+    mutate(
+      id = as.character(id),  # Ensure id is treated as character
+      variable_direction = if_else(theta_i >= lower_bound & theta_i <= upper_bound, 1, 0)
+    )
+  
+  # Extract unique values from df$id and create a temporary data frame
+  temp_df <- df_taxa %>%
+    select(id, variable_direction) %>%
+    distinct() %>%
+    mutate(variable_value = if_else(variable_direction == 1, 1, -1)) %>%
+    select(id, variable_value)
+  
+  # Rename the 'variable_value' column to the current variable name
+  colnames(temp_df)[2] <- variable_taxa
+  
+  # Merge the temp_df with the result_df by 'id'
+  result_df_taxa <- full_join(result_df_taxa, temp_df, by = "id")
+}
+
+# Replace any NA values with 0 to handle ids that do not exist in a sheet
+result_df_taxa[is.na(result_df_taxa)] <- 0
+#save the df
+write.csv2(result_df_taxa,"240824_Meno_taxa_summary_heatmap.csv")
+```
+
+#3.same as above but include the arrow length in the extracted summary
+```{r}
+# Initialize an empty data frame to store the results
+result_df_arrowlength_taxa <- data.frame(id = character(), stringsAsFactors = FALSE)
+
+# Loop through each sheet in all_sheets
+for (i in 1:23) {
+  # Select the variable to be analyzed
+  variable_taxa <- sheet_names_taxa[i]
+  
+  # Check if the sheet is empty or has no rows
+  if (nrow(all_sheets_taxa[[i]]) == 0) {
+    # Add an empty column for the current variable
+    result_df_arrowlength_taxa[[variable_taxa]] <- 0
+    next  # Skip to the next iteration of the loop
+  }
+  
+  # Create a df with that variable's results
+  df_taxa <- all_sheets_taxa[[i]] %>%
+      mutate(
+      id = as.character(id),  # Ensure id is treated as character
+      variable_direction = if_else(theta_i >= lower_bound & theta_i <= upper_bound, 1, 0)
+    )
+  
+  # Extract unique values from df$id and adjust arrow_length based on variable_direction
+  temp_df <- df_taxa %>%
+    select(id, arrow_length, variable_direction) %>%
+    distinct() %>%
+    mutate(variable_value = if_else(variable_direction == 1, arrow_length, -arrow_length)) %>%
+    select(id, variable_value)
+  
+  # Rename the 'variable_value' column to the current variable name
+  colnames(temp_df)[2] <- variable_taxa
+  
+  # Merge the temp_df with the result_df by 'id'
+  result_df_arrowlength_taxa <- full_join(result_df_arrowlength_taxa, temp_df, by = "id")
+}
+
+# Replace any NA values with 0 to handle ids that do not exist in a sheet
+result_df_arrowlength_taxa[is.na(result_df_arrowlength_taxa)] <- 0
+#save the results
+write.csv2(result_df_arrowlength_taxa,"240824_Meno_taxa_summary_heatmap_arrowlength.csv")
+```
+
+#4.Import the pathway results file with arrow lenghts, angles etc from SCGLR pathway models
+```{r}
+
+# Get all sheet names
+sheet_names <- excel_sheets("PATH/240823_Pathways_scglr_Meno.xlsx")
+
+# Read all sheets into a list
+all_sheets <- lapply(sheet_names, function(x) read_excel("PATH/240823_Pathways_scglr_Meno.xlsx", sheet = x))
+
+# Optionally, assign names to the list
+names(all_sheets) <- sheet_names
+
+```
+#5. extract information into a pathway df
+```{r}
+
+  # Initialize an empty data frame to store the results
+result_df <- data.frame(id = character(), stringsAsFactors = FALSE)
+
+# Loop through each sheet in all_sheets
+for (i in 1:23) {
+  # Select the variable to be analyzed
+  variable <- sheet_names[i]
+  
+  # Check if the sheet is empty or has no rows
+  if (nrow(all_sheets[[i]]) == 0) {
+    # Add an empty column for the current variable
+    result_df[[variable]] <- 0
+    next  # Skip to the next iteration of the loop
+  }
+  
+  # Create a df with that variable's results
+  df <- all_sheets[[i]] %>%
+    mutate(
+      id = as.character(id),  # Ensure id is treated as character
+      variable_direction = if_else(theta_i >= lower_bound & theta_i <= upper_bound, 1, 0)
+    )
+  
+  # Extract unique values from df$id and create a temporary data frame
+  temp_df <- df %>%
+    select(id, variable_direction) %>%
+    distinct() %>%
+    mutate(variable_value = if_else(variable_direction == 1, 1, -1)) %>%
+    select(id, variable_value)
+  
+  # Rename the 'variable_value' column to the current variable name
+  colnames(temp_df)[2] <- variable
+  
+  # Merge the temp_df with the result_df by 'id'
+  result_df <- full_join(result_df, temp_df, by = "id")
+}
+
+# Replace any NA values with 0 to handle ids that do not exist in a sheet
+result_df[is.na(result_df)] <- 0
+
+write.csv2(result_df,"240824_Meno_path_summary_heatmap.csv")
+
+#create a df with counts 
+result_df_analysis<-result_df%>%
+  rowwise() %>%
+  mutate(
+    count_1 = sum(c_across(2:24) == 1),
+    count_neg1 = sum(c_across(2:24) == -1)
+  ) %>%
+  ungroup()
+############
+```
+
+#6.keep the arrow lenght value in the summary for pathways
+```{r}
+# Initialize an empty data frame to store the results
+result_df_arrowlength <- data.frame(id = character(), stringsAsFactors = FALSE)
+
+# Loop through each sheet in all_sheets
+for (i in 1:23) {
+  # Select the variable to be analyzed
+  variable <- sheet_names[i]
+  
+  # Check if the sheet is empty or has no rows
+  if (nrow(all_sheets[[i]]) == 0) {
+    # Add an empty column for the current variable
+    result_df[[variable]] <- 0
+    next  # Skip to the next iteration of the loop
+  }
+  
+  # Create a df with that variable's results
+  df <- all_sheets[[i]] %>%
+   mutate(
+      id = as.character(id),  # Ensure id is treated as character
+      variable_direction = if_else(theta_i >= lower_bound & theta_i <= upper_bound, 1, 0)
+    )
+  
+  # Extract unique values from df$id and adjust arrow_length based on variable_direction
+  temp_df <- df %>%
+    select(id, arrow_length, variable_direction) %>%
+    distinct() %>%
+    mutate(variable_value = if_else(variable_direction == 1, arrow_length, -arrow_length)) %>%
+    select(id, variable_value)
+  
+  # Rename the 'variable_value' column to the current variable name
+  colnames(temp_df)[2] <- variable
+  
+  # Merge the temp_df with the result_df by 'id'
+  result_df_arrowlength <- full_join(result_df_arrowlength, temp_df, by = "id")
+}
+
+```
+
+#7.look at what bacteria express those pathways
+```{r}
+#rotate over the 23 lifestyle variables 
+#create a list to save pathways
+list_of_bacteria<-list()
+for (i in 1:23){
+  #select the variable to be analyzed
+  variable=sheet_names[i]
+  #create a df with that variable results
+  df <- all_sheets[[i]] %>%
+    mutate(
+      id = as.character(id),  # Ensure id is treated as character
+      variable_direction = if_else(theta_i >= lower_bound & theta_i <= upper_bound, 1, 0)
+    )
+  
+  # Step 1: Select 'id' and 'variable_direction' from df
+  selected_ids <- df %>%
+    select(id, variable_direction)
+  
+  # Step 2: Filter Pathab_meno by matching 'Pathway2' with the selected ids
+  x <- Pathab_meno %>%
+    filter(Pathway2 %in% selected_ids$id) %>%
+    dplyr::select(Pathway, Pathway2, RowSum, Genus, Species) %>%
+    left_join(selected_ids, by=c(Pathway2="id"))%>%
+    mutate(variable=variable)#%>%
+    #left_join(df_wide_meno, by=("Pathway2"))
+ 
+  
+  # Step 3: Save the resulting data frame to the list
+  list_of_bacteria[[i]] <- x
+ 
+}
+```
+
+#8.save the list of pahtways and bacteria in excel
+```{r}
+#install.packages("openxlsx")
+library(openxlsx)
+
+# Create a new Excel workbook
+wb <- createWorkbook()
+
+# Loop through the list and add each element as a new sheet
+for(i in 1:23){
+  addWorksheet(wb, list_of_bacteria[[i]][1,7])  # Add a new sheet with the name
+  writeData(wb, list_of_bacteria[[i]][1,7], list_of_bacteria[[i]])  # Write data to the sheet
+}
+
+# Save the workbook to a file
+saveWorkbook(wb, file = "240827_Meno_pathways_and_bacteria.xlsx", overwrite = TRUE)
+```
+
+
+#9.save the list of pahtways and bacteria in excel
+
+```{r}
+#install.packages("openxlsx")
+library(openxlsx)
+
+# Create a new Excel workbook
+wb <- createWorkbook()
+
+
+# Loop through the list and add each element as a new sheet
+for(i in 1:23){
+  addWorksheet(wb, list_of_bacteria[[i]][1,1])  # Add a new sheet with the name
+  writeData(wb, list_of_bacteria[[i]][1,1], list_of_bacteria[[i]])  # Write data to the sheet
+}
+
+# Save the workbook to a file
+saveWorkbook(wb, file = "240825_Meno_path_bacteria_pres_abs.xlsx", overwrite = TRUE)
+```
+
+#10.create a dataframe with all the pathways to import into metacyc
+```{r}
+combined_ids_df <- list_of_bacteria %>%
+  map_dfr(~ tibble(Pathway = .x$Pathway.x, Pathway2=.x$Pathway2)) %>%
+  mutate(id2=Pathway)%>%
+  separate(id2, into = c("PWY", "Pathway_ed"), sep = ": ", extra = "merge")%>%
+  dplyr::select(c(PWY, Pathway_ed, Pathway,Pathway2))%>%
+  distinct()
+write_tsv(combined_ids_df, "240827_meno_listofpathways.tsv")
+
+```
+
+#11. import the export from metacyc added pathway classes
+```{r}
+metacyc<-read_tsv("240831_VMG_path_meno_metacyc.txt")%>%
+  distinct()%>%
+  rename(Pathway="column 3")%>%
+  left_join(combined_ids_df, by=c("Pathway"),keep=T)%>%
+  distinct()%>%
+  separate(`Ontology - pathway type`, into = "Pathway_type", sep = "//", extra = "drop")
+```
+
+#add pathway metacyc classification to the arrow length dataframe
+```{r}
+#go back to the arrowlength dataframe 
+# Replace any NA values with 0 to handle ids that do not exist in a sheet
+result_df_arrowlength[is.na(result_df_arrowlength)] <- 0
+
+result_df_arrowlength_ed<-result_df_arrowlength%>%
+  left_join(metacyc, by=c("id"="Pathway2"))%>%
+  separate(`Ontology - pathway type`, into = "Pathway_type", sep = "//", extra = "drop")%>%
+  left_join(result_df_analysis[,c(1,25:26)])
+
+write.csv2(result_df_arrowlength_ed,"240831_Meno_path_summary_heatmap_arrowlength_w_classes.csv")
+```
+
+#12. make a dataframe with all pathways  and columns for all bacteria and mark the ones that do express each pathway
+```{r}
+#add Limosilactobacillus portuensis that was not included in the humann3 output
+portuensis<-read_tsv("PATH/simulated_reads.1M_pathabundance.tsv")%>%
+  mutate(Species="s__Limosilactobacillus_portuensis")%>%
+  mutate(Genus="g__Limosilactobacillus")%>%
+  rename(Pathway=`# Pathway`)%>%
+  filter(!str_detect(Pathway, "unclassified"))%>%
+  dplyr::select(-c(simulated_reads.1M_Abundance))%>%
+  filter(!Pathway %in% c("UNMAPPED", "UNINTEGRATED"))
+
+#import the list of bacteria present in menopasual women after first filtering
+bact_67_meno_scglr<-read.csv2("PATH/240831_67_bacteria_input_prior_to_filt_meno_scglr.csv", row.names=1)
+#import the list of 191 pathways that were associated with variables in scglr 
+Path191<-Pathab_meno%>%filter(Pathway2%in%combined_ids_df$Pathway2)%>%filter(Species%in%c( names(bact_67_meno_scglr),"unclassified"))
+
+#adjust the columns in portuensis file 
+portuensis_with_morecolumns<-portuensis%>%left_join(Pathab_meno[,c("Pathway","Pathway2")],by="Pathway")%>%
+  distinct()
+
+#merge portuensis into the data table
+Path191_w_port<-Path191[,c("Pathway", "Genus", "Species","Pathway2")] %>%rbind(portuensis_with_morecolumns)
+
+# Convert to wide format with 1/0 for presence/absence
+# Step 1: Aggregate data to ensure unique pathways with presence indication
+df_aggregated <- Path191_w_port %>%
+  group_by(Pathway, Species) %>%
+  summarize(presence = 1, .groups = 'drop')  # Summarize to get unique combinations
+
+# Step 2: Pivot to wide format
+Path191_w_port_wide <- df_aggregated %>%
+  pivot_wider(
+    names_from = Species,  # Columns will be created for each Species
+    values_from = presence,  # Fill values with the presence indicator
+    values_fill = list(presence = 0)  # Fill missing values with 0
+  )%>%
+  left_join(metacyc[,c("Pathway.x", "Pathway_ed","Pathway_type")],by=c("Pathway"="Pathway.x"))%>%
+  mutate(Pathway_type = str_trim(Pathway_type, side = "right"))
+
+
+ write.csv2(Path191_w_port_wide, "240831_VMG_meno_191pathways_and_bacteria.csv")
+```
+
