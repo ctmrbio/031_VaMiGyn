@@ -1,0 +1,354 @@
+---
+title: "VMG_SCGLR"
+author: "Gabriella Edfeldt"
+date: "9/15/2024"
+last_edit: "March 4 2025"
+output: pdf_document
+editor_options: 
+  chunk_output_type: console
+---
+#1.import packages
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+#install.packages("SCGLR")
+library(SCGLR)
+PATH<- ""
+```
+#2.import metadata (explanatory) and feature data (response) in counts
+```{r}
+#import vaginal taxa and metadata
+meta_meno<-read.csv2("PATH/240425_meta_for_scglr.csv",row.names=1)%>%
+  filter(general_age_menopause%in%1)
+
+#save a df with all bacteria 67 taxa that are present in menopausal women
+Bacteria_meno<-meta_meno[,grep("^s__",names(meta_meno))]
+
+#create a new df with counts transformed to binary variables for counts >100 
+meta_pres_abs_meno<-meta_meno%>%
+  mutate_at(vars(starts_with("s__")), ~ as.integer(. > 100))
+```
+
+#filter variables 
+```{r}
+#filter rare/too abundant explanatory and response variables (present in <5% or >95% of participants)
+#calculate 5% of samples 
+threshold=0.05*nrow(meta_meno)
+#create a function to check for counts in binary metadata columns
+check_counts <- function(x) {
+  counts <- table(x)
+  all(counts >= threshold) && length(counts) == 2
+}
+
+# identify metadata columns with binary values, present in <5% of samples, or present in 0% or 100% of samples
+meta_discard_meno <- meta_meno[,c(12:188,256:319)] %>%
+    select_if(~ (is.integer(.) && length(unique(.)) == 2 && !check_counts(.)) || (length(unique(.)) == 1))
+  
+#inspect which columns are to be removed
+names(meta_discard_meno)
+
+#filter out the discarded columns from the relative abudnance dataframe
+meta_nonfilt_meno<-meta_meno%>%dplyr::select(-c(names(meta_discard_meno)))
+
+#filter out the discarded columns from the dataframe (for bernoulli distribution presence absence)
+meta_pres_abs_nonfilt_meno<-meta_pres_abs_meno%>%dplyr::select(-c(names(meta_discard_meno)))
+
+#select the taxa  
+taxa_meno<-meta_nonfilt_meno[, grep("s__", colnames(meta_nonfilt_meno))]
+
+#count how many nonzero values each taxa has
+nonzero_counts_meno <- colSums(taxa_meno != 0)
+
+# Select column names for taxa that has less than "threshold" number of samples with nonzero values
+selected_cols_meno <- names(nonzero_counts_meno)[nonzero_counts_meno < threshold]
+
+# Filter away those columns in the relative abundance dataframe, estimate the relative abundance and remove any samples that did not reach 40% relative abundance after filtering
+meta_meno_f <- meta_nonfilt_meno %>%
+  dplyr::select(-all_of(selected_cols_meno))%>%
+  #create a total counts column across the taxa columns
+  mutate(tot_counts_filt=rowSums(select(., 105:162)))%>%
+  mutate(new_relab=tot_counts_filt/after_kraken2_host_removal)%>%
+  filter(new_relab>0.40)
+ 
+#same for bernouilli df
+meta_pres_abs_meno <- meta_pres_abs_nonfilt_meno %>%
+  dplyr::select(-all_of(selected_cols_meno))%>%
+  #remove samples that dont reach 40% after filtering
+  filter(Flowcell_L1_bc%in%meta_meno_f$Flowcell_L1_bc)
+ 
+#see if any sample have zeros across all taxa, and no taxa is present in more than 95% of samples
+test_zeros<-as.data.frame(rowSums(meta_pres_abs_meno[105:162]))
+test_all_present<-as.data.frame(colSums(meta_pres_abs_meno[105:162]))
+```
+
+#build formula 
+```{r}
+# get explanatory variable names from dataset
+expl_meno<-read.csv("PATH/explanatory_meno_for_scglrc.csv")
+
+# get response variable names from dataset
+ny_meno <- names(meta_pres_abs_meno)[grep("^s__",names(meta_pres_abs_meno))]
+
+# define family
+fam_meno_bern <- rep("bernoulli",length(ny_meno))
+#create the formula
+form_meno <- SCGLR::multivariateFormula(ny_meno,expl_meno)
+```
+
+#crossvalidate SCGLR
+```{r}
+set.seed(45)
+#cross validate 
+cv_meno <- scglrCrossVal(form_meno, 
+                        data=meta_pres_abs_meno,
+                        K=22, 
+                        na.action=na.omit,
+                        nfolds=10, 
+                        family=fam_meno_bern,
+crit=list(tol=1e-6,maxit=50),
+method=methodSR(l=1,s=0.9), type="auc")
+
+mean.crit_cv_meno <- colMeans(log(cv_meno))
+kOpt <- which.min(mean.crit_cv_meno)-1 
+plot(mean.crit_cv_meno, type="l")
+```
+
+#Run SCGLR model 
+```{r}
+#set up the scglr model
+model_meno <- scglr(formula=form_meno, data = meta_pres_abs_meno,family=fam_meno_bern, K=20,na.action = na.omit,crit=list(tol=1e-6,maxit=50),
+                     method=methodSR(l=1,s=0.9))
+
+#save the model, and model summary
+saveRDS(model_meno, file = "240823_model_meno_taxa.rds")
+summary_model_meno_taxa<-summary(model_meno)
+saveRDS(summary_model_meno_taxa, file = "240823_summary_model_meno_taxa.rds")
+
+#plot inertia per component
+screeplot_meno_taxa<-screeplot(model_meno)
+#investigate variance captured by components 
+total_variance_captured_meno_taxa<-sum(model_meno$inertia) 
+total_variance_captured_meno_taxa_top5<-sum(model_meno$inertia[1:5]) 
+
+#extract the correlations: explanatory variables with component
+rho_meno_taxa<-summary_model_meno_taxa$rho
+rho_meno_taxa_short<-rho_meno_taxa%>%dplyr::select(c("best_plane","best_val"))%>%
+  rownames_to_column(var = "taxa")%>%
+  mutate(best_plane2=best_plane)%>%
+  separate(best_plane2, into = c("sc_x", "sc_y"), sep = "/")
+
+#extract the correlations: response variables with components 
+rho_pred_meno_taxa<-summary_model_meno_taxa$rho.pred
+rho_pred_meno_taxa_short<-rho_pred_meno_taxa%>%dplyr::select(c("best_plane","best_val"))%>%
+  rownames_to_column(var = "taxa")
+
+write.csv2(rho_memo_taxa_coef, "240823_rho_model_meno_taxa_coef.csv")
+write.csv2(rho_meno_taxa, "240823_rho_model_meno_taxa.csv")
+write.csv2(rho_pred_memo_taxa, "240823_rho_predictors_model_meno_taxa.csv")
+write.csv2(model_meno$inertia,"240823_mean_crit_model_meno_taxa.csv" )
+
+```
+
+#Extract result data lifestyle variables (loop)
+```{r}
+#set the input df (explanatory correlations with components)
+components_comparisons<-rho_meno_taxa_short
+#extract the explanatory variable names
+variables<-rho_meno_taxa_short$taxa
+#extract the coefficients of the regressors in the linear combination giving each component.
+u<-model_meno$u
+# Define the normalization function for angles
+normalize_angle <- function(angle) {
+  (angle + pi) %% (2 * pi) - pi
+}
+ # Define delta_theta for ±10 degrees in radians
+delta_theta <- 15 * pi / 180
+
+# Initialize a list to store the results for each component
+results_list_filtered <- list()
+
+#iterate over the number of explanatory variables 
+for (i in 1:23){
+  #define the variable to analyze
+  variable<-variables[i]
+  #extract the best plane per variable
+  variable_plane_x<-as.numeric(components_comparisons[i,4])
+  variable_plane_y<-as.numeric(components_comparisons[i,5])
+  selected_row <- u[rownames(u) == variable, ]
+  #calculate the length of the arrow for variable i
+  arrow_length <- sqrt(abs(selected_row[variable_plane_x])^2 + abs(selected_row[variable_plane_y])^2)
+  #get the position for reference arrow variable i
+  reference_arrow <- tibble(x = selected_row[variable_plane_x], y = selected_row[variable_plane_y])
+  
+  # Calculate correlation between the linear predictors and the selected components
+    co_meno <- as.data.frame(cor(model_meno$lin.pred, model_meno$compr[, c(variable_plane_x, variable_plane_y)]))
+    
+    # Add Pathway row names
+    co_meno$Pathway <- row.names(co_meno)
+    
+    # Calculate arrow length
+    co_meno <- co_meno %>%
+      mutate(arrow_length=sqrt(abs(co_meno[,1])^2 + abs(co_meno[,2])^2))%>%
+      #filter out arrows shorter than 0.3 
+      filter(arrow_length>0.3)
+
+  # Extract arrows for the current component
+  arrows <- tibble(id = co_meno[,3],
+                   x = co_meno[,1],
+                   y = co_meno[,2],
+                   arrow_length=co_meno[,4])
+
+  # Ensure x and y are numeric
+  arrows <- arrows %>%
+    mutate(
+      x = as.numeric(x),
+      y = as.numeric(y)
+    )
+
+  reference_arrow <- reference_arrow %>%
+  mutate(
+    x = as.numeric(x),
+    y = as.numeric(y)
+  )
+  # Calculate angle of the reference arrow Z
+  reference_arrow <- reference_arrow %>%
+    mutate(theta_z = atan2(y, x))
+
+  # Calculate angles for other arrows
+  arrows <- arrows %>%
+    mutate(theta_i = atan2(y, x),
+           theta_i = normalize_angle(theta_i)) # Normalize the angles
+
+  # Calculate bounds for the angle range around the reference arrow
+  reference_arrow <- reference_arrow %>%
+    mutate(
+      lower_bound = theta_z - delta_theta,
+      upper_bound = theta_z + delta_theta,
+      opposite_lower_bound = theta_z + pi - delta_theta,
+      opposite_upper_bound = theta_z + pi + delta_theta
+    )
+
+  # Normalize bounds
+  reference_arrow <- reference_arrow %>%
+    mutate(
+      lower_bound = normalize_angle(lower_bound),
+      upper_bound = normalize_angle(upper_bound),
+      opposite_lower_bound = normalize_angle(opposite_lower_bound),
+      opposite_upper_bound = normalize_angle(opposite_upper_bound)
+    )
+
+  # Join reference_arrow with arrows data for filtering
+  arrows <- arrows %>%
+    mutate(join_key = 1)
+
+  reference_arrow <- reference_arrow %>%
+    mutate(join_key = 1)
+
+  arrows_data <- arrows %>%
+    left_join(reference_arrow, by = "join_key")
+
+  # Filter arrows within the specified angle range or the opposite range
+  selected_arrows <- arrows_data %>%
+  filter(
+    # Condition for angles between lower_bound and upper_bound
+    (lower_bound < upper_bound & theta_i >= lower_bound & theta_i <= upper_bound) |
+    (lower_bound > upper_bound & (theta_i >= lower_bound | theta_i <= upper_bound)) |
+    
+    # Condition for angles between opposite_lower_bound and opposite_upper_bound
+
+(opposite_lower_bound < opposite_upper_bound & theta_i >= opposite_lower_bound & theta_i <= opposite_upper_bound) |
+    (opposite_lower_bound > opposite_upper_bound & (theta_i >= opposite_lower_bound | theta_i <= opposite_upper_bound))
+  ) %>%#save the direction if the arrow is positive or negatively associated 
+  mutate(variable_direction = case_when(
+  (lower_bound < upper_bound & theta_i >= lower_bound & theta_i <= upper_bound) |
+  (lower_bound > upper_bound & (theta_i >= lower_bound | theta_i <= upper_bound)) ~ 1,
+  TRUE ~ 0
+))%>%
+  select(-join_key) %>%  # Remove join_key if not needed
+  rowwise() %>%
+  mutate(ref_arrow_length = sqrt(x.y^2 + y.y^2)) %>%
+  mutate(variable = variable) %>%
+  mutate(component_x = variable_plane_x) %>%
+  mutate(component_y = variable_plane_y)
+  # Store the results for this component
+  results_list_filtered[[i]] <- selected_arrows
+  names(results_list_filtered)[i] <- variable
+ 
+}
+
+#copy the dataframe to be used for plotting the scglr models
+results_list_filtered_for_plotting<-results_list_filtered
+
+```
+#save the results with arrow lengths, angles etc.
+```{r}
+#install.packages("openxlsx")
+library(openxlsx)
+
+# Create a new Excel workbook
+wb <- createWorkbook()
+
+# Loop through the list and add each element as a new sheet
+for (sheet_name in names(results_list_filtered)) {
+  addWorksheet(wb, sheet_name)  # Add a new sheet with the name
+  writeData(wb, sheet_name, results_list_filtered[[sheet_name]])  # Write data to the sheet
+}
+
+# Save the workbook to a file
+saveWorkbook(wb, file = "241002_Taxa_scglr_Meno.xlsx", overwrite = TRUE)
+```
+#plot the SCGLR correlation plots
+```{r}
+#define model
+model=model_meno
+
+#plot best planes per explanatory variable
+# Open the PDF device
+pdf("241002_Model_meno_taxa_allplots_largerfont.pdf")
+
+# Loop through the plots and create them
+for (i in c(1:6,8:12,14:15,17:23)){
+  
+  # Generate the plot for the i-th component
+print(plot(
+    model,
+    predictors = c(results_list_filtered_for_plotting[[i]]$id),
+    covariates = names(results_list_filtered_for_plotting)[i],
+    threshold = 0.3,
+    labels.size = 1,
+    labels.auto = FALSE,
+    plane = c(results_list_filtered_for_plotting[[i]]$component_x[1], results_list_filtered_for_plotting[[i]]$component_y[1]), 
+    title = paste("Correlation plot for", names(results_list_filtered_for_plotting)[i])
+  ))
+}
+
+# Close the PDF device
+dev.off()
+
+#plot component 1 and 2
+#define the model 
+test_meno<-model_meno
+#remove the s__ in the taxa names
+names(test_meno$lin.pred) <- substr(names(test_meno$lin.pred), 4, nchar(names(test_meno$lin.pred)))
+#replace _ with . 
+names(test_meno$lin.pred) <-gsub("_", ".", names(test_meno$lin.pred))
+#plot
+ meno_plot<-plot(test_meno, predictors = TRUE, covariates = TRUE, threshold = 0.7, 
+     labels.size = 0.7, labels.auto = FALSE, plane = c(1,2), 
+     title = "meno taxa") +
+  #theme_bw() +  # White background with black grid
+  theme(
+    panel.grid.major = element_blank(),  # Remove major grid lines
+    panel.grid.minor = element_blank(),  # Remove minor grid lines
+    panel.background = element_rect(fill = "white", color = NA),  # Fully white background
+    axis.text = element_text(size = 8),  # Increase axis numbers size
+    axis.title = element_text(size = 8 ),  # Increase axis labels size
+    plot.title = element_text(size = 8, hjust = 0.5)  # Center and enlarge title
+  )#+xlim(c(-2, 2)) + ylim(c(-2, 2))
+
+ggsave("meno_taxa_plot.svg", width = 2.5, height = 2.5, dpi = 300)
+
+
+```
+
+
